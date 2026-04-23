@@ -24,7 +24,7 @@ from prepare import TIME_BUDGET, evaluate_rmse, evaluate_mae, load_data, make_in
 # ===========================================================================
 
 # ── Model architecture ───────────────────────────────────────────────────────
-HIDDEN_DIMS     = [256, 256, 128]  # list of hidden layer widths
+HIDDEN_DIMS     = [512, 512, 256]  # list of hidden layer widths
 ACTIVATION      = "relu"           # "relu" | "gelu" | "silu" | "tanh"
 DROPOUT         = 0.1              # dropout probability (0 = disabled)
 USE_BATCH_NORM  = True             # BatchNorm1d after each linear
