@@ -45,7 +45,7 @@ WARMDOWN_RATIO  = 0.40             # fraction of TIME_BUDGET for cosine cooldown
 FINAL_LR_FRAC   = 0.01            # final LR = LEARNING_RATE * FINAL_LR_FRAC
 
 # ── Training tricks ───────────────────────────────────────────────────────────
-GRAD_CLIP        = 1.0             # max gradient norm (0 = disabled)
+GRAD_CLIP        = 0.5             # max gradient norm (0 = disabled)
 LOSS_TYPE        = "mse"           # "mse" | "mae" | "huber" | "log_cosh"
 HUBER_DELTA      = 1.0             # delta for Huber loss
 MIXED_PRECISION  = False           # True = bfloat16 autocast (GPU only)
