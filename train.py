@@ -28,7 +28,7 @@ HIDDEN_DIMS     = [512, 512, 256]  # list of hidden layer widths
 ACTIVATION      = "relu"           # "relu" | "gelu" | "silu" | "tanh"
 DROPOUT         = 0.1              # dropout probability (0 = disabled)
 USE_BATCH_NORM  = False            # BatchNorm1d after each linear
-USE_LAYER_NORM  = False            # LayerNorm after each linear (alt to BN)
+USE_LAYER_NORM  = True             # LayerNorm after each linear (alt to BN)
 USE_RESIDUAL    = False            # additive skip connections where dims match
 
 # ── Optimization ─────────────────────────────────────────────────────────────
