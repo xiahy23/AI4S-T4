@@ -27,7 +27,7 @@ from prepare import TIME_BUDGET, evaluate_rmse, evaluate_mae, load_data, make_in
 HIDDEN_DIMS     = [512, 512, 256]  # list of hidden layer widths
 ACTIVATION      = "relu"           # "relu" | "gelu" | "silu" | "tanh"
 DROPOUT         = 0.1              # dropout probability (0 = disabled)
-USE_BATCH_NORM  = True             # BatchNorm1d after each linear
+USE_BATCH_NORM  = False            # BatchNorm1d after each linear
 USE_LAYER_NORM  = False            # LayerNorm after each linear (alt to BN)
 USE_RESIDUAL    = False            # additive skip connections where dims match
 
