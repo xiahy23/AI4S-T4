@@ -29,7 +29,7 @@ ACTIVATION      = "relu"           # "relu" | "gelu" | "silu" | "tanh"
 DROPOUT         = 0.1              # dropout probability (0 = disabled)
 USE_BATCH_NORM  = False            # BatchNorm1d after each linear
 USE_LAYER_NORM  = True             # LayerNorm after each linear (alt to BN)
-USE_RESIDUAL    = False            # additive skip connections where dims match
+USE_RESIDUAL    = True             # additive skip connections where dims match
 
 # ── Optimization ─────────────────────────────────────────────────────────────
 LEARNING_RATE   = 1e-3
