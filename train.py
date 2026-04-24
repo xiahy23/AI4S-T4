@@ -64,7 +64,7 @@ TRAIN_SECONDS    = 60.0
 # Inference-only options (agent can toggle)
 USE_HALF           = False    # fp16 inference
 USE_TORCH_COMPILE  = False    # torch.compile the inference forward
-USE_JIT_SCRIPT     = False    # torch.jit.script
+USE_JIT_SCRIPT     = True    # torch.jit.script
 STRIP_INFERENCE    = False    # fold/remove inference-time-useless layers
 
 # ===========================================================================
