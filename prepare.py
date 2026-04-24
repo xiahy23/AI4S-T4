@@ -1,15 +1,22 @@
 """
-Data preparation for housing price regression autoresearch.
-Uses California Housing dataset from sklearn — no download needed.
+Data preparation + T3 evaluation harness (California Housing).
 
-Usage (one-time setup):
-    python prepare.py
+Read-only for the agent. Contains:
+  * The original T2 data pipeline (load_data, evaluate_rmse, evaluate_mae, ...).
+  * The T3 throughput harness (measure_throughput, compute_score) — this
+    defines the fixed objective function for the "accuracy-guarded
+    inference throughput" scenario.
 
-Data and scaler are stored in ~/.cache/autoresearch_housing/.
-DO NOT MODIFY THIS FILE — it contains the fixed evaluation harness.
+Scenario T3 objective (higher is better):
+    score = throughput_sps   if val_rmse <= RMSE_GUARDRAIL
+          = 0.0              otherwise
+
+DO NOT MODIFY THIS FILE — it is the fixed evaluation harness.
 """
 
 import os
+import gc
+import time
 import math
 import pickle
 import numpy as np
@@ -19,40 +26,45 @@ import torch
 # Constants (fixed, do not modify)
 # ---------------------------------------------------------------------------
 
-TIME_BUDGET  = 300          # wall-clock training seconds (5 minutes)
+TIME_BUDGET  = 300          # wall-clock training seconds (5 minutes) — cap
 EVAL_SAMPLES = 2000         # fixed number of val samples used in evaluate_rmse
-RANDOM_SEED  = 42           # reproducibility seed — never change
-VAL_RATIO    = 0.15         # 15% validation
-TEST_RATIO   = 0.15         # 15% test (held-out, agent never sees this)
+RANDOM_SEED  = 42
+VAL_RATIO    = 0.15
+TEST_RATIO   = 0.15
 
 CACHE_DIR   = os.path.join(os.path.expanduser("~"), ".cache", "autoresearch_housing")
 DATA_FILE   = os.path.join(CACHE_DIR, "data.pkl")
 SCALER_FILE = os.path.join(CACHE_DIR, "scaler.pkl")
 
 # ---------------------------------------------------------------------------
+# T3 constants — FROZEN. Changing any of these invalidates the leaderboard.
+# ---------------------------------------------------------------------------
+
+RMSE_GUARDRAIL   = 0.55      # hard accuracy constraint; T2 best was ~0.499
+THR_BATCH_SIZE   = 512       # fixed batch size for throughput measurement
+THR_WARMUP_ITERS = 20        # discarded to warm caches / JIT
+THR_TIMED_ITERS  = 200       # timed forward passes; report mean
+THR_EVAL_SAMPLES = 2048      # pool of val samples drawn for batches
+
+
+# ---------------------------------------------------------------------------
 # One-time data preparation
 # ---------------------------------------------------------------------------
 
 def prepare_data():
-    """Download, split, scale, and cache the dataset."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-
     if os.path.exists(DATA_FILE) and os.path.exists(SCALER_FILE):
         print(f"Data already prepared at {CACHE_DIR}")
         _print_stats()
         return
 
-    # Lazy imports so train.py doesn't need sklearn at import time
     from sklearn.datasets import fetch_california_housing
     from sklearn.model_selection import train_test_split
     from sklearn.preprocessing import StandardScaler
 
-    print("Loading California Housing dataset...")
     housing = fetch_california_housing()
     X, y = housing.data.astype(np.float32), housing.target.astype(np.float32)
-    # y is in units of $100k; we keep as-is (rmse unit = $100k)
 
-    # Fixed splits
     X_tv, X_test, y_tv, y_test = train_test_split(
         X, y, test_size=TEST_RATIO, random_state=RANDOM_SEED
     )
@@ -61,7 +73,6 @@ def prepare_data():
         X_tv, y_tv, test_size=adjusted_val, random_state=RANDOM_SEED
     )
 
-    # Fit scaler on TRAIN only — prevents leakage
     scaler = StandardScaler()
     X_train = scaler.fit_transform(X_train).astype(np.float32)
     X_val   = scaler.transform(X_val).astype(np.float32)
@@ -74,43 +85,25 @@ def prepare_data():
         feature_names=list(housing.feature_names),
         n_features=X_train.shape[1],
     )
-
     with open(DATA_FILE,   "wb") as f: pickle.dump(data,   f)
     with open(SCALER_FILE, "wb") as f: pickle.dump(scaler, f)
-
-    print(f"Train: {len(X_train):,}  |  Val: {len(X_val):,}  |  Test: {len(X_test):,}")
-    print(f"Features ({X_train.shape[1]}): {housing.feature_names}")
-    print(f"Target range: [{y_train.min():.2f}, {y_train.max():.2f}] ($100k)")
-    print(f"Saved to {CACHE_DIR}")
+    print(f"Train: {len(X_train):,}  Val: {len(X_val):,}  Test: {len(X_test):,}")
 
 
 def _print_stats():
-    data = load_data()
-    print(f"  Train: {len(data['X_train']):,}  Val: {len(data['X_val']):,}  "
-          f"Test: {len(data['X_test']):,}  Features: {data['n_features']}")
+    d = load_data()
+    print(f"  Train: {len(d['X_train']):,}  Val: {len(d['X_val']):,}  "
+          f"Test: {len(d['X_test']):,}  Features: {d['n_features']}")
 
 
 def load_data():
-    """Load cached dataset. Raises if prepare_data() hasn't been run."""
     if not os.path.exists(DATA_FILE):
-        raise FileNotFoundError(
-            f"Data not found at {DATA_FILE}. Run: python prepare.py"
-        )
+        raise FileNotFoundError(f"Data not found at {DATA_FILE}. Run: python prepare.py")
     with open(DATA_FILE, "rb") as f:
         return pickle.load(f)
 
 
-# ---------------------------------------------------------------------------
-# Runtime utilities (imported by train.py)
-# ---------------------------------------------------------------------------
-
-def make_infinite_loader(X: np.ndarray, y: np.ndarray,
-                         batch_size: int, device: torch.device,
-                         shuffle: bool = True):
-    """
-    Infinite generator yielding (x_batch, y_batch) tensors on `device`.
-    Re-shuffles every epoch. Zero data-copy: tensors are pre-allocated on GPU.
-    """
+def make_infinite_loader(X, y, batch_size, device, shuffle=True):
     n = len(X)
     X_t = torch.tensor(X, dtype=torch.float32, device=device)
     y_t = torch.tensor(y, dtype=torch.float32, device=device)
@@ -120,67 +113,106 @@ def make_infinite_loader(X: np.ndarray, y: np.ndarray,
         if pos + batch_size > n:
             order = torch.randperm(n, device=device) if shuffle else torch.arange(n, device=device)
             pos = 0
-        idx = order[pos : pos + batch_size]
+        idx = order[pos:pos + batch_size]
         yield X_t[idx], y_t[idx]
         pos += batch_size
 
 
 # ---------------------------------------------------------------------------
-# Evaluation — DO NOT CHANGE — this is the fixed metric
+# Accuracy metrics — frozen (inherited from T2)
 # ---------------------------------------------------------------------------
 
 @torch.no_grad()
-def evaluate_rmse(model: torch.nn.Module, device: torch.device) -> float:
-    """
-    Root Mean Squared Error on the first EVAL_SAMPLES of the validation set.
-
-    - Uses FIXED EVAL_SAMPLES (2000) so results are comparable across experiments.
-    - Uses FIXED val split (seed=42) so the same samples are always evaluated.
-    - Model is switched to eval() mode; caller should restore train() if needed.
-    - Lower RMSE = better.
-
-    DO NOT MODIFY THIS FUNCTION.
-    """
-    data = load_data()
-    X_val = data["X_val"][:EVAL_SAMPLES]
-    y_val = data["y_val"][:EVAL_SAMPLES]
-
-    X_t = torch.tensor(X_val, dtype=torch.float32, device=device)
-    y_t = torch.tensor(y_val, dtype=torch.float32, device=device)
-
-    model.eval()
-    preds = []
-    chunk = 512
-    for i in range(0, len(X_t), chunk):
-        out = model(X_t[i : i + chunk])
-        preds.append(out.squeeze(-1))
-
-    preds = torch.cat(preds)
-    rmse = torch.sqrt(torch.mean((preds - y_t) ** 2)).item()
-    return rmse
-
-
-@torch.no_grad()
-def evaluate_mae(model: torch.nn.Module, device: torch.device) -> float:
-    """Secondary metric (informational only, not used for keep/discard)."""
-    data = load_data()
-    X_val = data["X_val"][:EVAL_SAMPLES]
-    y_val = data["y_val"][:EVAL_SAMPLES]
+def evaluate_rmse(model, device):
+    d = load_data()
+    X_val = d["X_val"][:EVAL_SAMPLES]; y_val = d["y_val"][:EVAL_SAMPLES]
     X_t = torch.tensor(X_val, dtype=torch.float32, device=device)
     y_t = torch.tensor(y_val, dtype=torch.float32, device=device)
     model.eval()
     preds = []
     for i in range(0, len(X_t), 512):
-        preds.append(model(X_t[i:i+512]).squeeze(-1))
+        preds.append(model(X_t[i:i + 512]).squeeze(-1).float())
+    preds = torch.cat(preds)
+    return torch.sqrt(torch.mean((preds - y_t) ** 2)).item()
+
+
+@torch.no_grad()
+def evaluate_mae(model, device):
+    d = load_data()
+    X_val = d["X_val"][:EVAL_SAMPLES]; y_val = d["y_val"][:EVAL_SAMPLES]
+    X_t = torch.tensor(X_val, dtype=torch.float32, device=device)
+    y_t = torch.tensor(y_val, dtype=torch.float32, device=device)
+    model.eval()
+    preds = []
+    for i in range(0, len(X_t), 512):
+        preds.append(model(X_t[i:i + 512]).squeeze(-1).float())
     preds = torch.cat(preds)
     return torch.mean(torch.abs(preds - y_t)).item()
 
 
 # ---------------------------------------------------------------------------
-# Main
+# T3 — inference throughput benchmark + scoring (NEW)
 # ---------------------------------------------------------------------------
 
+@torch.no_grad()
+def measure_throughput(model, device):
+    """
+    Deterministic inference-throughput benchmark.
+
+    Protocol (frozen):
+      * Draw THR_EVAL_SAMPLES from the val split (same seed as RMSE).
+      * Transfer ONCE to `device`, outside the timed region.
+      * Run THR_WARMUP_ITERS forward passes on batches of THR_BATCH_SIZE
+        (sampled sequentially with wrap-around) — not timed.
+      * Run THR_TIMED_ITERS forward passes — timed with perf_counter.
+        CUDA syncs before start/stop when device is cuda.
+      * throughput_sps = (THR_TIMED_ITERS * THR_BATCH_SIZE) / elapsed
+      * latency_ms     = elapsed / THR_TIMED_ITERS * 1000
+    """
+    d = load_data()
+    X = d["X_val"][:THR_EVAL_SAMPLES]
+    X_t = torch.tensor(X, dtype=torch.float32, device=device)
+
+    n = X_t.shape[0]
+    starts = [(i * THR_BATCH_SIZE) % n
+              for i in range(THR_WARMUP_ITERS + THR_TIMED_ITERS)]
+
+    model.eval()
+    # warmup
+    for s in starts[:THR_WARMUP_ITERS]:
+        end = s + THR_BATCH_SIZE
+        xb = X_t[s:end] if end <= n else torch.cat([X_t[s:], X_t[:end - n]], 0)
+        _ = model(xb)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+
+    gc.collect()
+    t0 = time.perf_counter()
+    for s in starts[THR_WARMUP_ITERS:]:
+        end = s + THR_BATCH_SIZE
+        xb = X_t[s:end] if end <= n else torch.cat([X_t[s:], X_t[:end - n]], 0)
+        _ = model(xb)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elapsed = time.perf_counter() - t0
+
+    return dict(
+        throughput_sps = (THR_TIMED_ITERS * THR_BATCH_SIZE) / elapsed,
+        latency_ms     = elapsed / THR_TIMED_ITERS * 1000.0,
+        batches_run    = THR_TIMED_ITERS,
+    )
+
+
+def compute_score(val_rmse, throughput_sps):
+    """T3 objective. Higher = better. 0.0 if accuracy guardrail violated."""
+    if not np.isfinite(val_rmse) or val_rmse > RMSE_GUARDRAIL:
+        return 0.0
+    return float(throughput_sps)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     prepare_data()
-    print("\nDone! Ready to run experiments.")
-    print("Next: python train.py")
+    print("Done.")
