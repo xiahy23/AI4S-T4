@@ -37,7 +37,7 @@ ACTIVATION      = "relu"
 DROPOUT         = 0.1
 USE_BATCH_NORM  = False
 USE_LAYER_NORM  = False
-USE_RESIDUAL    = True
+USE_RESIDUAL    = False
 
 # Optimization
 LEARNING_RATE   = 1e-3
