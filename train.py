@@ -36,7 +36,7 @@ HIDDEN_DIMS     = [512, 256, 256, 128, 64]
 ACTIVATION      = "relu"
 DROPOUT         = 0.1
 USE_BATCH_NORM  = False
-USE_LAYER_NORM  = True
+USE_LAYER_NORM  = False
 USE_RESIDUAL    = True
 
 # Optimization
