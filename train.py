@@ -32,7 +32,7 @@ from prepare import (
 # ===========================================================================
 
 # Architecture (baseline = T2 best)
-HIDDEN_DIMS     = [128, 64]
+HIDDEN_DIMS     = [64, 32]
 ACTIVATION      = "relu"
 DROPOUT         = 0.1
 USE_BATCH_NORM  = False
