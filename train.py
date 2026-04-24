@@ -32,12 +32,12 @@ from prepare import (
 # ===========================================================================
 
 # Architecture (baseline = T2 best)
-HIDDEN_DIMS     = [512, 256, 256, 128, 64]
+HIDDEN_DIMS     = [256, 128, 64]
 ACTIVATION      = "relu"
 DROPOUT         = 0.1
 USE_BATCH_NORM  = False
 USE_LAYER_NORM  = False
-USE_RESIDUAL    = False
+USE_RESIDUAL    = True
 
 # Optimization
 LEARNING_RATE   = 1e-3
